@@ -1,3 +1,4 @@
+using UIA=System.Windows.Automation;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -79,10 +80,10 @@ static class Local {
         return value;
     }
     public static string Save(string job,Answer a){
-        string root=ResultCopy.Root();
-        string folder=Path.Combine(root,Valid(job),"正文");
+        job=Valid(job);
+        string folder=ResultCopy.Root();
         Directory.CreateDirectory(folder);
-        string target=Path.Combine(folder,DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,6)+".txt");
+        string target=Path.Combine(folder,job+"-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,6)+".txt");
         using(var s=new FileStream(target,FileMode.CreateNew,FileAccess.Write))
         using(var writer=new StreamWriter(s,Utf)){writer.Write(a.Text);}
         if(File.ReadAllText(target,Utf)!=a.Text)throw new IOException("保存后校验失败。");
@@ -108,7 +109,7 @@ class Preview:Form {
         AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         FormBorderStyle=FormBorderStyle.FixedDialog; MaximizeBox=false;MinimizeBox=false;
         ClientSize=new Size(562,513);StartPosition=FormStartPosition.CenterScreen;TopMost=true;
-        Put(new Label(),20,18,510,23,"来源对话   ·   切换聊天后，请在这里重新选择");
+        Put(new Label(),20,18,510,23,"请选择并核对来源对话，本次选择不会影响下次自动识别");
         chats.DropDownStyle=ComboBoxStyle.DropDownList;
         Put(chats,20,46,436,28,"");
         var reload=new Button();Put(reload,464,44,78,30,"刷新");
@@ -161,7 +162,7 @@ class Preview:Form {
     }
 }
 
-static class Capsule {
+static class BookmarkIcon {
     // Win32 window regions clip at whole pixels. Supply premultiplied BGRA
     // to the desktop compositor so even the outermost pixel can blend.
     [StructLayout(LayoutKind.Sequential,Pack=1)]struct Blend{public byte Op,Flags,Opacity,Alpha;}
@@ -174,35 +175,26 @@ static class Capsule {
 
     public static Bitmap Render(int w,int h,bool hover,bool busy=false){
         var image=new Bitmap(w,h,PixelFormat.Format32bppPArgb);
-        var color=hover?Color.FromArgb(15,83,65):Color.FromArgb(26,109,86);
         using(var g=Graphics.FromImage(image)){
-            g.Clear(color);
+            // Alpha 1 keeps the full target clickable on a layered window.
+            g.Clear(Color.FromArgb(1,128,128,128));
             g.SmoothingMode=SmoothingMode.AntiAlias;
             g.PixelOffsetMode=PixelOffsetMode.HighQuality;
-            g.ScaleTransform(w/90f,h/28f);
-            using(var pen=new Pen(Color.White,1.3f)){
+            g.ScaleTransform(w/28f,h/28f);
+            if(hover)using(var bg=new SolidBrush(Color.FromArgb(32,128,128,128)))
+                g.FillEllipse(bg,0,0,28,28);
+            using(var pen=new Pen(busy?Color.FromArgb(26,150,115):Color.FromArgb(104,109,116),1.35f)){
                 pen.LineJoin=LineJoin.Round;
-                g.DrawPolygon(pen,new[]{new PointF(11.5f,8),new PointF(20.5f,8),new PointF(20.5f,20),new PointF(16,17),new PointF(11.5f,20)});
+                pen.StartCap=pen.EndCap=LineCap.Round;
+                if(busy)g.DrawArc(pen,8,8,12,12,-60,275);
+                else using(var path=new GraphicsPath()){
+                    path.AddArc(9,7.5f,3,3,180,90);
+                    path.AddArc(16,7.5f,3,3,270,90);
+                    path.AddLines(new[]{new PointF(19,9),new PointF(19,20.5f),new PointF(14,17.3f),new PointF(9,20.5f)});
+                    path.CloseFigure();
+                    g.DrawPath(pen,path);
+                }
             }
-            g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
-            using(var f=new Font("Microsoft YaHei UI",12,FontStyle.Regular,GraphicsUnit.Pixel))
-            using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
-                g.DrawString(busy?"保存中…":"保存结果",f,Brushes.White,new RectangleF(25,0,57,28),fmt);
-        }
-        // Measure coverage on one quadrant and mirror it to avoid asymmetric caps.
-        double r=h/2.0;
-        const int samples=16, count=samples*samples;
-        for(int y=0;y<(h+1)/2;y++)for(int x=0;x<(h+1)/2;x++){
-            double dx=r-x,dy=r-y;
-            if(dx*dx+dy*dy<=r*r)continue;
-            int inside=0;
-            for(int j=0;j<samples;j++)for(int i=0;i<samples;i++){
-                double u=dx-(i+0.5)/samples,v=dy-(j+0.5)/samples;
-                if(u*u+v*v<=r*r)inside++;
-            }
-            var edge=Color.FromArgb((inside*255+count/2)/count,color);
-            image.SetPixel(x,y,edge);image.SetPixel(w-1-x,y,edge);
-            image.SetPixel(x,h-1-y,edge);image.SetPixel(w-1-x,h-1-y,edge);
         }
         return image;
     }
@@ -229,6 +221,54 @@ static class Capsule {
     }
 }
 
+static class ActiveChat {
+    // Only read visible title-bar labels when the user clicks our own button.
+    // No keystrokes, clipboard, screen capture, text patterns or window control.
+    [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr h,StringBuilder text,int size);
+    [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(Point pt);
+    [DllImport("user32.dll")]static extern IntPtr GetAncestor(IntPtr h,uint flags);
+    static string Clean(string s){
+        return Regex.Replace((s??"").Trim(),@"\s+"," ").TrimEnd('▾','⌄','▼').TrimEnd();
+    }
+    public static Chat Match(IEnumerable<Chat> chats,IEnumerable<string> labels){
+        var names=new HashSet<string>(labels.Select(Clean).Where(x=>x.Length>0&&!x.EndsWith("…")&&!x.EndsWith("...")&&
+            !Regex.IsMatch(x,@"^(ChatGPT|Codex|分享|Share|新建对话|New chat|最近|Recents|工作结果|项目|Projects|搜索|Search)$",RegexOptions.IgnoreCase)),StringComparer.Ordinal);
+        var matches=chats.Where(c=>names.Contains(Clean(c.Title))).Take(2).ToArray();
+        return matches.Length==1?matches[0]:null;
+    }
+    public static Chat Detect(IntPtr h,Rectangle area,float dpi){
+        if(h==IntPtr.Zero||GetForegroundWindow()!=h)return null;
+        var chats=Local.Chats();
+        var title=new StringBuilder(512);
+        GetWindowText(h,title,title.Capacity);
+        string caption=Regex.Replace(title.ToString(),@"^(?:ChatGPT|Codex) [—–\-|] | [—–\-|] (?:ChatGPT|Codex)$","");
+        var labels=new HashSet<string>{caption};
+        // Restrict point lookups to the header row, not conversation contents.
+        var y=area.Top+(int)(57*dpi);
+        var xMax=Math.Min(area.Right-(int)(135*dpi),area.Left+(int)(760*dpi));
+        var cache=new System.Windows.Automation.CacheRequest();
+        cache.Add(System.Windows.Automation.AutomationElement.NameProperty);
+        cache.Add(System.Windows.Automation.AutomationElement.BoundingRectangleProperty);
+        cache.Add(System.Windows.Automation.AutomationElement.ControlTypeProperty);
+        cache.Add(System.Windows.Automation.AutomationElement.IsOffscreenProperty);
+        using(cache.Activate()){
+            for(int x=area.Left+(int)(18*dpi);x<xMax;x+=(int)(30*dpi)){
+                if(GetForegroundWindow()!=h)return null;
+                if(GetAncestor(WindowFromPoint(new Point(x,y)),2)!=h)continue;
+                var hit=System.Windows.Automation.AutomationElement.FromPoint(new System.Windows.Point(x,y));
+                if(hit==null)continue;
+                var info=hit.Cached;
+                var b=info.BoundingRectangle;
+                if(info.IsOffscreen||b.IsEmpty||b.Height>48*dpi||b.Top<area.Top+30*dpi||b.Bottom>area.Top+84*dpi)continue;
+                var kind=info.ControlType;
+                if(kind==System.Windows.Automation.ControlType.Button||kind==System.Windows.Automation.ControlType.Text||
+                    kind==System.Windows.Automation.ControlType.MenuItem)labels.Add(info.Name);
+            }
+        }
+        return GetForegroundWindow()==h?Match(chats,labels):null;
+    }
+}
 class FloatButton:Form{
     [StructLayout(LayoutKind.Sequential)]struct Box{public int L,T,R,B;}
     [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
@@ -264,19 +304,34 @@ class FloatButton:Form{
         if(timer.Interval!=interval)timer.Interval=interval;
     }
     readonly HashSet<string> saved=new HashSet<string>();
-    string chosen,customTitle;
+    bool detecting;
+    int position;
+    static readonly string PositionPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ResultShelfButton-position-v4.txt");
+    static int LoadPosition(){
+        try{
+            int n;
+            if(File.Exists(PositionPath)&&int.TryParse(File.ReadAllText(PositionPath),out n)&&n>=0&&n<=2)return n;
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        return 0;
+    }
+    void SelectPosition(int slot){
+        position=slot;
+        try{File.WriteAllText(PositionPath,slot.ToString(),Local.Utf);}
+        catch(Exception){tray.ShowBalloonTip(3000,"保存结果","位置仅在本次运行生效。",ToolTipIcon.Warning);}
+        Follow();
+    }
     bool saving;
-    Point down,start,offset,anchor;
-    bool dragging,pressed,hover;
+    Point anchor;
+    bool pressed,hover;
     Bitmap normalImage,hoverImage;
     void DrawButton(){
         if(!IsHandleCreated||IsDisposed||Width<1||Height<1)return;
         if(normalImage==null||normalImage.Size!=Size){
             ReleaseImages();
-            normalImage=Capsule.Render(Width,Height,false,saving);
-            hoverImage=Capsule.Render(Width,Height,true,saving);
+            normalImage=BookmarkIcon.Render(Width,Height,false,saving||detecting);
+            hoverImage=BookmarkIcon.Render(Width,Height,true,saving||detecting);
         }
-        Capsule.Present(Handle,Location,hover?hoverImage:normalImage);
+        BookmarkIcon.Present(Handle,Location,hover?hoverImage:normalImage);
     }
     void ReleaseImages(){
         if(normalImage!=null)normalImage.Dispose();
@@ -286,18 +341,27 @@ class FloatButton:Form{
     readonly ToolTip hint=new ToolTip();
     readonly NotifyIcon tray=new NotifyIcon();
     bool showing;
-    public FloatButton(string id,string title=null){
+    public FloatButton(){
         using(var self=Process.GetCurrentProcess()){ownPid=self.Id;}
-        onWindowEvent=ReceiveWindowEvent;
-        chosen=id;customTitle=title;Text="保存结果 · DEMO 测试中";ShowInTaskbar=false;TopMost=true;AutoScaleMode=AutoScaleMode.None;
+        onWindowEvent=ReceiveWindowEvent;position=LoadPosition();
+        AccessibleName="保存结果";AccessibleRole=AccessibleRole.PushButton;Text="保存结果 · DEMO 测试中";ShowInTaskbar=false;TopMost=true;AutoScaleMode=AutoScaleMode.None;
         FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;Cursor=Cursors.Hand;
-        Size=new Size(90,28);Location=new Point(-2000,-2000);
+        Size=new Size(28,28);Location=new Point(-2000,-2000);
         var menu=new ContextMenuStrip();
-        menu.Items.Add("切换来源 / 预览",null,(o,e)=>OpenPreview());
-        menu.Items.Add("恢复默认位置",null,(o,e)=>{offset=Point.Empty;Location=anchor;});
-        menu.Items.Add("退出悬浮按钮",null,(o,e)=>Close());
+        var preview=menu.Items.Add("选择来源 / 预览",null,(o,e)=>OpenPreview());
+        var choices=new ToolStripMenuItem("固定位置");
+        string[] names={"分享左侧","右侧中间","右下角"};
+        for(int n=0;n<names.Length;n++){
+            int slot=n;
+            choices.DropDownItems.Add(names[n],null,(o,e)=>{SelectPosition(slot);});
+        }
+        menu.Items.Add(choices);
+        var exit=menu.Items.Add("退出按钮",null,(o,e)=>Close());
         ContextMenuStrip=menu;hint.InitialDelay=180;SetHint();
-        menu.Opening+=(o,e)=>{menu.Items[0].Enabled=menu.Items[2].Enabled=!saving;};
+        menu.Opening+=(o,e)=>{
+            preview.Enabled=exit.Enabled=!saving&&!detecting;
+            for(int n=0;n<names.Length;n++)((ToolStripMenuItem)choices.DropDownItems[n]).Checked=(n==position);
+        };
         tray.Icon=SystemIcons.Application;tray.ContextMenuStrip=menu;tray.Text="工作结果 · DEMO 测试中";tray.Visible=true;
         tray.DoubleClick+=(o,e)=>OpenPreview();
         FormClosed+=(o,e)=>{
@@ -310,22 +374,36 @@ class FloatButton:Form{
             Follow();timer.Start();
         };
         MouseEnter+=(o,e)=>{hover=true;DrawButton();};MouseLeave+=(o,e)=>{hover=false;DrawButton();};
-        MouseDown+=(o,e)=>{if(e.Button!=MouseButtons.Left)return;pressed=true;dragging=false;down=Cursor.Position;start=Location;Capture=true;};
-        MouseMove+=(o,e)=>{if(!pressed)return;var pos=Cursor.Position;int x=pos.X-down.X,y=pos.Y-down.Y;if(Math.Abs(x)+Math.Abs(y)>4)dragging=true;
-            if(dragging){Location=new Point(start.X+x,start.Y+y);offset=new Point(Left-anchor.X,Top-anchor.Y);}};
-        MouseUp+=(o,e)=>{if(!pressed)return;pressed=false;Capture=false;if(!dragging&&!saving&&ClientRectangle.Contains(e.Location)){
-            if(String.IsNullOrEmpty(chosen))OpenPreview();else Publish(null);
-        }};
+        MouseDown+=(o,e)=>{pressed=e.Button==MouseButtons.Left;};
+        MouseCaptureChanged+=(o,e)=>{if(Control.MouseButtons==MouseButtons.None)pressed=false;};
+        MouseUp+=(o,e)=>{
+            pressed=false;
+            if(e.Button==MouseButtons.Left&&ClientRectangle.Contains(e.Location))DetectAndSave();
+        };
     }
     void SetHint(){
-        string source=null;
-        try{var c=Local.Chats().FirstOrDefault(t=>t.Id==chosen);if(c!=null)source=c.Title;}catch(IOException){}
-        if(source==null)chosen=null;
-        hint.SetToolTip(this,"DEMO · 测试中，请先备份并避免发送敏感信息\n"+(source==null?"点击选择本地来源对话":"来源："+source+"\n点击新建结果对话  ·  右键切换来源"));
+        hint.SetToolTip(this,"保存结果 · 点击识别当前会话  ·  右键预览或切换固定位置\nDEMO 测试中，请勿用于敏感信息");
     }
-    async void Publish(Answer selected){
+    async void DetectAndSave(){
+        if(detecting||saving||showing||closing)return;
+        IntPtr h=tracked;Box b;
+        if(h==IntPtr.Zero||h!=GetForegroundWindow()||!GetWindowRect(h,out b)){OpenPreview();return;}
+        float scale=Math.Max(1f,GetDpiForWindow(h)/96f);
+        int border=IsZoomed(h)?(int)(8*scale):0;
+        var rect=Rectangle.FromLTRB(b.L+border,b.T+border,b.R-border,b.B-border);
+        Chat found=null;
+        detecting=true;ReleaseImages();DrawButton();
+        try{
+            var read=System.Threading.Tasks.Task.Run(()=>ActiveChat.Detect(h,rect,scale));
+            if(await System.Threading.Tasks.Task.WhenAny(read,System.Threading.Tasks.Task.Delay(2300))==read)found=await read;
+        }catch(Exception){found=null;}
+        finally{detecting=false;if(!closing){ReleaseImages();DrawButton();}}
+        if(closing||h!=GetForegroundWindow())return;
+        if(found==null){OpenPreview();return;}
+        Publish(found.Id,null,null);
+    }
+    async void Publish(string id,string title,Answer selected){
         if(saving||closing)return;
-        string id=chosen,title=customTitle;
         saving=true;ReleaseImages();DrawButton();
         hint.SetToolTip(this,"正在保存独立文件并新建对话…");
         string folder=null,created=null;
@@ -348,16 +426,111 @@ class FloatButton:Form{
         }
     }
     void OpenPreview(){
-        if(showing||saving)return;
+        if(showing||saving||detecting)return;
         showing=true;timer.Stop();Track(IntPtr.Zero,0);Hide();tray.Visible=false;
-        Answer selected=null;
+        Answer selected=null;string chosen=null,customTitle=null;
         try{using(var form=new Preview(chosen,saved)){
             if(form.ShowDialog()==DialogResult.OK){
                 chosen=form.Chosen;customTitle=form.SelectedTitle;selected=form.ToPublish;SetHint();
             }
         }}
         finally{showing=false;tray.Visible=true;Follow();timer.Start();}
-        if(selected!=null)Publish(selected);
+        if(selected!=null)Publish(chosen,customTitle,selected);
+    }
+    public static Point LeftOfShare(Rectangle share,float z){
+        return new Point(share.Left-(int)Math.Round(6*z)-(int)Math.Round(28*z),
+            share.Top+(share.Height-(int)Math.Round(28*z))/2);
+    }
+    static UIA.AutomationElement lastShare;
+    static IntPtr lastOwner;
+    static Rectangle ShareBounds(UIA.AutomationElement el,Rectangle r,float z){
+        if(el==null)return Rectangle.Empty;
+        var info=el.Current;
+        var b=info.BoundingRectangle;
+        if(!b.IsEmpty&&b.Width<=72*z&&b.Height<=52*z&&b.Width>=14*z&&b.Height>=14*z&&
+           b.Left>=r.Left+48*z&&b.Right<=r.Right&&b.Top>=r.Top+16*z&&b.Bottom<=r.Top+96*z&&
+           !info.IsOffscreen&&info.ControlType==UIA.ControlType.Button&&
+           Regex.IsMatch((info.Name??"").Trim(),@"^(分享|共享|Share)(此对话|对话|聊天|链接| conversation| chat| link)?(\s*[\(（].*)?$",RegexOptions.IgnoreCase))
+            return Rectangle.FromLTRB((int)Math.Round(b.Left),(int)Math.Round(b.Top),(int)Math.Round(b.Right),(int)Math.Round(b.Bottom));
+        return Rectangle.Empty;
+    }
+    static Rectangle FindShare(IntPtr h,Rectangle r,float z){
+        if(GetForegroundWindow()!=h)return Rectangle.Empty;
+        if(lastOwner==h&&lastShare!=null){
+            try{
+                var b=ShareBounds(lastShare,r,z);
+                if(!b.IsEmpty)return b;
+            }catch(Exception){}
+        }
+        lastShare=null;
+        var root=UIA.AutomationElement.FromHandle(h);
+        if(root==null)return Rectangle.Empty;
+        var names=new[]{"分享","分享对话","分享此对话","分享聊天","分享链接","共享","共享对话","Share","Share chat","Share conversation","Share link"};
+        var filter=new UIA.AndCondition(new UIA.PropertyCondition(UIA.AutomationElement.ControlTypeProperty,UIA.ControlType.Button),
+            new UIA.OrCondition(names.Select(n=>(UIA.Condition)new UIA.PropertyCondition(UIA.AutomationElement.NameProperty,n)).ToArray()));
+        UIA.AutomationElement match=null;
+        Rectangle result=Rectangle.Empty;
+        foreach(UIA.AutomationElement el in root.FindAll(UIA.TreeScope.Descendants,filter)){
+            var b=ShareBounds(el,r,z);
+            if(b.IsEmpty)continue;
+            if(match!=null)return Rectangle.Empty;
+            match=el;result=b;
+        }
+        if(match==null){
+            // Scan only header points for localized labels with a shortcut suffix.
+            var cache=new UIA.CacheRequest();
+            cache.Add(UIA.AutomationElement.ControlTypeProperty);
+            using(cache.Activate()){
+                for(int dx=54;dx*z<r.Width-48*z;dx+=20){
+                    if(GetForegroundWindow()!=h)return Rectangle.Empty;
+                    var pt=new Point(r.Right-(int)Math.Round(dx*z),r.Top+(int)Math.Round(57*z));
+                    if(GetAncestor(WindowFromPoint(pt),2)!=h)continue;
+                    var el=UIA.AutomationElement.FromPoint(new System.Windows.Point(pt.X,pt.Y));
+                    if(el==null||el.Cached.ControlType!=UIA.ControlType.Button)continue;
+                    var b=ShareBounds(el,r,z);
+                    if(!b.IsEmpty){match=el;result=b;break;}
+                }
+            }
+        }
+        lastOwner=h;lastShare=match;
+        return result;
+    }
+    [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(Point pt);
+    [DllImport("user32.dll")]static extern IntPtr GetAncestor(IntPtr h,uint flags);
+    DateTime nextCheck;
+    IntPtr measuredWindow;
+    Size measuredSize;
+    float measuredScale;
+    Point? shareOffset;
+    bool measuring;
+    bool Unchanged(IntPtr h,Rectangle r){
+        Box now;
+        return !closing&&tracked==h&&position==0&&GetForegroundWindow()==h&&GetWindowRect(h,out now)&&
+               now.L+now.R==r.Left+r.Right&&now.T+now.B==r.Top+r.Bottom;
+    }
+    async void MeasureShare(IntPtr h,Rectangle r,float z){
+        bool same=measuredWindow==h&&measuredSize==r.Size&&measuredScale==z;
+        if(!same)shareOffset=null;
+        if(measuring||(same&&DateTime.UtcNow<nextCheck))return;
+        measuring=true;
+        if(measuredWindow!=h||measuredScale!=z)shareOffset=null;
+        measuredWindow=h;measuredSize=r.Size;measuredScale=z;
+        try{
+            if(!same)await System.Threading.Tasks.Task.Delay(100);
+            if(!Unchanged(h,r)){measuredWindow=IntPtr.Zero;return;}
+            var share=await System.Threading.Tasks.Task.Run(()=>FindShare(h,r,z));
+            if(!Unchanged(h,r)){measuredWindow=IntPtr.Zero;return;}
+            if(!share.IsEmpty){
+                var p=LeftOfShare(share,z);
+                shareOffset=new Point(p.X-r.Right,p.Y-r.Top);
+            }else shareOffset=null;
+        }catch(Exception){shareOffset=null;}
+        finally{nextCheck=DateTime.UtcNow.AddMilliseconds(shareOffset.HasValue?240:1800);measuring=false;}
+    }
+    public static Point FixedAnchor(Rectangle rect,int slot,float z){
+        if(slot==1)return new Point(rect.Right-(int)(42*z),rect.Top+rect.Height/2-(int)(14*z));
+        if(slot==2)return new Point(rect.Right-(int)(42*z),rect.Bottom-(int)(54*z));
+        return Point.Empty;
     }
     void Follow(){
         if(closing||showing||pressed||following||ContextMenuStrip.Visible)return;
@@ -376,12 +549,17 @@ class FloatButton:Form{
             }
             if(IsIconic(h)||!GetWindowRect(h,out rect)||rect.R-rect.L<340||rect.B-rect.T<180){if(Visible)Hide();return;}
             float z=GetDpiForWindow(h)/96f;if(z<0.8f)z=1;
-            Size size=new Size((int)Math.Round(90*z),(int)Math.Round(28*z));
+            Size size=new Size((int)Math.Round(28*z),(int)Math.Round(28*z));
             if(Size!=size)Size=size;
             int border=IsZoomed(h)?(int)(8*z):0;
-            anchor=new Point(rect.R-border-(int)(144*z),rect.T+border+(int)(43*z));
-            Point pt=new Point(Math.Max(rect.L+border,Math.Min(rect.R-Width-border,anchor.X+offset.X)),
-                Math.Max(rect.T+border,Math.Min(rect.B-Height-border,anchor.Y+offset.Y)));
+            var frame=Rectangle.FromLTRB(rect.L+border,rect.T+border,rect.R-border,rect.B-border);
+            anchor=FixedAnchor(frame,position,z);
+            if(position==0){
+                MeasureShare(h,frame,z);
+                if(!shareOffset.HasValue){if(Visible)Hide();return;}anchor=new Point(frame.Right+shareOffset.Value.X,frame.Top+shareOffset.Value.Y);
+            }else measuredWindow=IntPtr.Zero;
+            Point pt=new Point(Math.Max(rect.L+border,Math.Min(rect.R-Width-border,anchor.X)),
+                Math.Max(rect.T+border,Math.Min(rect.B-Height-border,anchor.Y)));
             if(pt!=Location)Location=pt;
             if(!Visible||normalImage==null||normalImage.Size!=Size)DrawButton();
             if(!Visible)Show();
@@ -394,11 +572,9 @@ class FloatButton:Form{
         SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         bool first;
         using(var mutex=new System.Threading.Mutex(true,@"Local\ResultShelfFloatPreview_11",out first)){
-            if(!first){MessageBox.Show("已有悬浮按钮运行。请右键切换来源，或先退出旧版再启动。");return;}
-            string id=args.Length>0?args[0]:Environment.GetEnvironmentVariable("CODEX_THREAD_ID");
-            Application.Run(new FloatButton(id,args.Length>1?args[1]:null));GC.KeepAlive(mutex);
+            if(!first){MessageBox.Show("已有悬浮按钮运行。请先退出旧版再启动。");return;}
+
+            Application.Run(new FloatButton());GC.KeepAlive(mutex);
         }
     }
 }
-
-

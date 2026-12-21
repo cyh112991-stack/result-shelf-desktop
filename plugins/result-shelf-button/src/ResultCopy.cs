@@ -4,7 +4,6 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Security.Cryptography;
-using System.Web.Script.Serialization;
 
 // The snapshot is independent of both rollouts. Only linked local deliverables
 // are copied. Source files and the user's existing archives are never replaced.
@@ -23,13 +22,15 @@ sealed class ResultCopy {
         if(value.Length==0)value="工作结果";
         try{return Local.Valid(value);}catch{return "结果_"+value;}
     }
+    // Resolve only. Installation, startup and preview never create archive folders.
     public static string Root(){
-        var appData=Environment.GetEnvironmentVariable("APPDATA")??Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        var file=Path.Combine(appData,"ResultShelf","folders.json");
-        if(!File.Exists(file))return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"ResultShelf","结果");
-        var json=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(file,Local.Utf));
-        var root=Local.Get(json,"Results")??Local.Get(json,"results");
-        if(String.IsNullOrEmpty(root)||!Regex.IsMatch(root,@"^[A-Za-z]:[\\/]")||!Directory.Exists(root))throw new Exception("结果目录不可用，请检查本地磁盘。");
+        string root=Environment.GetEnvironmentVariable("RESULT_SHELF_HOME");
+        if(String.IsNullOrWhiteSpace(root)){
+            var documents=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if(String.IsNullOrWhiteSpace(documents))throw new IOException("无法定位 Windows 文档目录。");
+            root=Path.Combine(documents,"工作结果");
+        }
+        if(!Regex.IsMatch(root,@"^[A-Za-z]:[\\/]"))throw new IOException("请使用本地磁盘上的工作结果路径。");
         return Path.GetFullPath(root);
     }
     static bool Below(string file,string folder){
@@ -41,7 +42,7 @@ sealed class ResultCopy {
     public static ResultCopy Capture(string title,string content,string sourceDirectory,string root){
         var result=new ResultCopy();
         string stamp=DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,6);
-        string dest=Path.Combine(root,Label(title),"独立副本",stamp);
+        string dest=Path.Combine(root,Label(title)+"-"+stamp);
         string temp=dest+".partial";
         if(!Path.IsPathRooted(sourceDirectory)||Below(dest,sourceDirectory))throw new Exception("请将工作结果目录设在原对话目录以外。");
         var files=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
@@ -100,4 +101,3 @@ sealed class ResultCopy {
         }
     }
 }
-

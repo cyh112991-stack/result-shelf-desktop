@@ -43,7 +43,7 @@ sealed class ResultThreads : IDisposable {
         proc=Process.Start(start);
         proc.BeginErrorReadLine();
         try{
-            Call("initialize",new {clientInfo=new {name="result_shelf",title="Result Shelf",version="1.2.0-demo.1"},capabilities=new {experimentalApi=true}});
+            Call("initialize",new {clientInfo=new {name="result_shelf",title="Result Shelf",version="1.2.0-demo.3"},capabilities=new {experimentalApi=true}});
             Write(new {method="initialized"});
         }catch{Dispose();throw;}
     }
@@ -145,5 +145,3 @@ sealed class ResultThreads : IDisposable {
         return "已在「工作结果」中新建并核对「"+title+"」。";
     }
 }
-
-

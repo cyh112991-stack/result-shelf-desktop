@@ -1,0 +1,7 @@
+plugins/*/bin/
+artifacts/
+*.user
+*.pdb
+.vs/
+*.zip
+

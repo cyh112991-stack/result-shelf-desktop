@@ -1,0 +1,20 @@
+{
+  "name": "result-shelf-desktop",
+  "interface": {
+    "displayName": "工作结果 · 桌面工具"
+  },
+  "plugins": [
+    {
+      "name": "result-shelf-button",
+      "source": {
+        "source": "local",
+        "path": "./plugins/result-shelf-button"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "result-shelf-button",
+  "version": "1.2.0-demo.1",
+  "description": "非官方 DEMO，仍在测试中。请先备份，避免使用敏感数据。适用于 Windows 本地 Codex 对话。可按需启动悬浮按钮，或直接通过对话独立保存 Markdown 汇报与交付文件。",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "保存结果 DEMO",
+        "shortDescription": "测试版 · 保存回复与本地文件，使用前请备份并核对来源",
+        "longDescription": "非官方 DEMO，仍在测试中。请先备份，避免使用敏感数据。适用于 Windows 本地 Codex 对话。可按需启动悬浮按钮，或直接通过对话独立保存 Markdown 汇报与交付文件。",
+        "category": "Productivity",
+        "brandColor": "#1A6D56",
+        "defaultPrompt": [
+          "在这条对话启动保存结果悬浮按钮",
+          "把上一条完整回复和文件保存到工作结果并新建独立对话",
+          "仅保存上一条回复和文件到本地，不创建对话"
+        ]
+      },
+      "requires_local_executor": true
+    }
+  }
+}
+
